@@ -1,3 +1,4 @@
+
 package com.example.demo.service;
 
 import java.util.List;
@@ -17,19 +18,23 @@ public class CategoryService {
         this.categoryRepository = categoryRepository;
     }
 
+    // Obtener todas las categorias
     public List<Category> findAll() {
         return categoryRepository.findAll();
     }
 
+    // Buscar categoria por ID
     public Optional<Category> findById(Long id) {
         return categoryRepository.findById(id);
     }
 
+    // Crear categoria
     public Category create(Category category) {
         category.setId(null);
         return categoryRepository.save(category);
     }
 
+    // Actualizar categoria
     public Optional<Category> update(Long id, Category category) {
         return categoryRepository.findById(id).map(existing -> {
             existing.setName(category.getName());
@@ -37,15 +42,18 @@ public class CategoryService {
         });
     }
 
+    // Eliminar categoria
     public boolean delete(Long id) {
         if (!categoryRepository.existsById(id)) {
             return false;
         }
+
         categoryRepository.deleteById(id);
         return true;
     }
 
-public boolean existsByName(String name) {
-    return categoryRepository.existsByNameIgnoreCase(name);
-}
+    // Comprobar si existe una categoria por su nombre
+    public boolean existsByName(String name) {
+        return categoryRepository.existsByNameIgnoreCase(name);
+    }
 }

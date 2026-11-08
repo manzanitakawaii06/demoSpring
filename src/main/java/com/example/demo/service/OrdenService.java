@@ -1,0 +1,230 @@
+
+package com.example.demo.service;
+
+import com.example.demo.model.*;
+import com.example.demo.repository.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class OrdenService {
+
+    private final OrdenRepository ordenRepository;
+    private final DetalleOrdenRepository detalleOrdenRepository;
+    private final CarritoRepository carritoRepository;
+    private final DetalleCarritoRepository detalleCarritoRepository;
+    private final UsuarioRepository usuarioRepository;
+    private final ProductoRepository productoRepository;
+
+    public OrdenService(
+            OrdenRepository ordenRepository,
+            DetalleOrdenRepository detalleOrdenRepository,
+            CarritoRepository carritoRepository,
+            DetalleCarritoRepository detalleCarritoRepository,
+            UsuarioRepository usuarioRepository,
+            ProductoRepository productoRepository) {
+
+        this.ordenRepository = ordenRepository;
+        this.detalleOrdenRepository = detalleOrdenRepository;
+        this.carritoRepository = carritoRepository;
+        this.detalleCarritoRepository = detalleCarritoRepository;
+        this.usuarioRepository = usuarioRepository;
+        this.productoRepository = productoRepository;
+    }
+
+    @Transactional
+    public Orden checkout(Long usuarioId, DatosEntrega datos) {
+
+        Usuario usuario = usuarioRepository.findById(usuarioId)
+                .orElseThrow(() ->
+                        new IllegalArgumentException("El usuario no existe."));
+
+        validarEntrega(datos);
+
+        Carrito carrito = carritoRepository.findByUsuarioId(usuarioId)
+                .orElseThrow(() ->
+                        new IllegalArgumentException("El usuario no tiene un carrito."));
+
+        List<DetalleCarrito> productosCarrito =
+                detalleCarritoRepository.findByCarritoId(carrito.getId());
+
+        if (productosCarrito.isEmpty()) {
+            throw new IllegalArgumentException("El carrito está vacío.");
+        }
+
+        // Comprobar el stock antes de registrar la compra.
+        for (DetalleCarrito detalle : productosCarrito) {
+
+            Producto producto = productoRepository.findById(
+                    detalle.getProducto().getId()
+            ).orElseThrow(() ->
+                    new IllegalArgumentException("Uno de los productos ya no existe."));
+
+            if (detalle.getCantidad() > producto.getStock()) {
+                throw new IllegalArgumentException(
+                        "Stock insuficiente para " + producto.getNombre()
+                        + ". Stock disponible: " + producto.getStock()
+                );
+            }
+        }
+
+        Orden orden = new Orden();
+
+        orden.setCodigoOrden("AW-" +
+                UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+
+        orden.setUsuario(usuario);
+        orden.setNombreCliente(datos.getNombreCliente().trim());
+        orden.setApellidoCliente(datos.getApellidoCliente());
+        orden.setCorreoCliente(datos.getCorreoCliente().trim());
+        orden.setCalle(datos.getCalle().trim());
+        orden.setDepartamento(datos.getDepartamento());
+        orden.setRegion(datos.getRegion().trim());
+        orden.setComuna(datos.getComuna().trim());
+        orden.setIndicaciones(datos.getIndicaciones());
+
+        orden.setEstado("procesando");
+        orden.setEstadoPago("aprobado");
+
+        BigDecimal total = BigDecimal.ZERO;
+
+        // Crear los detalles y calcular el total desde la base de datos.
+        for (DetalleCarrito detalle : productosCarrito) {
+
+            Producto producto = productoRepository.findById(
+                    detalle.getProducto().getId()
+            ).orElseThrow(() ->
+                    new IllegalArgumentException("Uno de los productos ya no existe."));
+
+            BigDecimal precio = producto.getPrecio();
+
+            BigDecimal subtotal = precio.multiply(
+                    BigDecimal.valueOf(detalle.getCantidad())
+            );
+
+            DetalleOrden detalleOrden = new DetalleOrden();
+
+            detalleOrden.setProducto(producto);
+            detalleOrden.setNombreProducto(producto.getNombre());
+            detalleOrden.setCantidad(detalle.getCantidad());
+            detalleOrden.setPrecioUnitario(precio);
+            detalleOrden.setSubtotal(subtotal);
+
+            orden.agregarDetalle(detalleOrden);
+
+            total = total.add(subtotal);
+
+            // Descontar las unidades compradas del inventario.
+            producto.setStock(
+                    producto.getStock() - detalle.getCantidad()
+            );
+
+            productoRepository.save(producto);
+        }
+
+        orden.setTotal(total);
+
+        // Guardar la orden y sus detalles.
+        Orden ordenGuardada = ordenRepository.save(orden);
+
+        // Vaciar los productos del carrito.
+        detalleCarritoRepository.deleteByCarritoId(carrito.getId());
+
+        return ordenGuardada;
+    }
+
+    public List<Orden> findByUsuario(Long usuarioId) {
+
+        if (!usuarioRepository.existsById(usuarioId)) {
+            throw new IllegalArgumentException("El usuario no existe.");
+        }
+
+        return ordenRepository.findByUsuarioIdOrderByFechaCompraDesc(usuarioId);
+    }
+
+    public Orden findById(Long id) {
+        return ordenRepository.findById(id)
+                .orElseThrow(() ->
+                        new IllegalArgumentException("La orden no existe."));
+    }
+    
+    public List<Orden> findAll() {
+    return ordenRepository.findAllByOrderByFechaCompraDesc();
+  }
+
+
+    public Orden findByCodigo(String codigo) {
+        return ordenRepository.findByCodigoOrden(codigo)
+                .orElseThrow(() ->
+                        new IllegalArgumentException("No existe una orden con ese código."));
+    }
+
+    private void validarEntrega(DatosEntrega datos) {
+
+        if (datos == null) {
+            throw new IllegalArgumentException("Debes ingresar los datos de entrega.");
+        }
+
+        if (datos.getNombreCliente() == null || datos.getNombreCliente().isBlank()) {
+            throw new IllegalArgumentException("El nombre del cliente es obligatorio.");
+        }
+
+        if (datos.getCorreoCliente() == null ||
+                !datos.getCorreoCliente().contains("@")) {
+            throw new IllegalArgumentException("Debes ingresar un correo válido.");
+        }
+
+        if (datos.getCalle() == null || datos.getCalle().isBlank()) {
+            throw new IllegalArgumentException("La calle es obligatoria.");
+        }
+
+        if (datos.getRegion() == null || datos.getRegion().isBlank()) {
+            throw new IllegalArgumentException("La región es obligatoria.");
+        }
+
+        if (datos.getComuna() == null || datos.getComuna().isBlank()) {
+            throw new IllegalArgumentException("La comuna es obligatoria.");
+        }
+    }
+
+    // Datos que recibe el checkout.
+    public static class DatosEntrega {
+
+        private String nombreCliente;
+        private String apellidoCliente;
+        private String correoCliente;
+        private String calle;
+        private String departamento;
+        private String region;
+        private String comuna;
+        private String indicaciones;
+
+        public String getNombreCliente() { return nombreCliente; }
+        public void setNombreCliente(String nombreCliente) { this.nombreCliente = nombreCliente; }
+
+        public String getApellidoCliente() { return apellidoCliente; }
+        public void setApellidoCliente(String apellidoCliente) { this.apellidoCliente = apellidoCliente; }
+
+        public String getCorreoCliente() { return correoCliente; }
+        public void setCorreoCliente(String correoCliente) { this.correoCliente = correoCliente; }
+
+        public String getCalle() { return calle; }
+        public void setCalle(String calle) { this.calle = calle; }
+
+        public String getDepartamento() { return departamento; }
+        public void setDepartamento(String departamento) { this.departamento = departamento; }
+
+        public String getRegion() { return region; }
+        public void setRegion(String region) { this.region = region; }
+
+        public String getComuna() { return comuna; }
+        public void setComuna(String comuna) { this.comuna = comuna; }
+
+        public String getIndicaciones() { return indicaciones; }
+        public void setIndicaciones(String indicaciones) { this.indicaciones = indicaciones; }
+    }
+}
