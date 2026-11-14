@@ -1,4 +1,3 @@
-
 package com.example.demo.controller;
 
 import com.example.demo.model.Orden;
@@ -11,6 +10,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/ordenes")
@@ -41,13 +41,12 @@ public class OrdenController {
     public List<Orden> findByUsuario(@PathVariable Long usuarioId) {
         return ordenService.findByUsuario(usuarioId);
     }
-    
+
     // Consultar todas las compras registradas.
     @GetMapping
     public List<Orden> findAll() {
         return ordenService.findAll();
     }
-
 
     // Consultar una compra por su ID.
     @GetMapping("/{id}")
@@ -59,6 +58,15 @@ public class OrdenController {
     @GetMapping("/codigo/{codigo}")
     public Orden findByCodigo(@PathVariable String codigo) {
         return ordenService.findByCodigo(codigo);
+    }
+
+    // Actualizar el estado de una orden (administración).
+    @PutMapping("/{id}/estado")
+    public Orden actualizarEstado(
+            @PathVariable Long id,
+            @RequestBody Map<String, String> body) {
+
+        return ordenService.actualizarEstado(id, body.get("estado"));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

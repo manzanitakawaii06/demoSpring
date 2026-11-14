@@ -1,4 +1,3 @@
-
 package com.example.demo.service;
 
 import com.example.demo.model.*;
@@ -12,6 +11,10 @@ import java.util.UUID;
 
 @Service
 public class OrdenService {
+
+    // Estados que puede tener una orden.
+    private static final List<String> ESTADOS_VALIDOS =
+            List.of("procesando", "enviado", "entregado", "cancelado");
 
     private final OrdenRepository ordenRepository;
     private final DetalleOrdenRepository detalleOrdenRepository;
@@ -137,6 +140,56 @@ public class OrdenService {
         return ordenGuardada;
     }
 
+    // Cambiar el estado de una orden (uso de administración).
+    @Transactional
+    public Orden actualizarEstado(Long id, String nuevoEstado) {
+
+        if (nuevoEstado == null || nuevoEstado.isBlank()) {
+            throw new IllegalArgumentException("Debes indicar el nuevo estado.");
+        }
+
+        String estado = nuevoEstado.trim().toLowerCase();
+
+        if (!ESTADOS_VALIDOS.contains(estado)) {
+            throw new IllegalArgumentException(
+                    "Estado no válido. Estados permitidos: " + ESTADOS_VALIDOS);
+        }
+
+        Orden orden = findById(id);
+        String actual = orden.getEstado();
+
+        // Las órdenes cerradas no se pueden modificar.
+        if ("cancelado".equals(actual) || "entregado".equals(actual)) {
+            throw new IllegalArgumentException(
+                    "No se puede modificar una orden " + actual + ".");
+        }
+
+        if (estado.equals(actual)) {
+            return orden;
+        }
+
+        // Si se cancela, devolver las unidades al inventario.
+        if ("cancelado".equals(estado)) {
+            for (DetalleOrden detalle : orden.getDetalles()) {
+
+                Producto producto = productoRepository.findById(
+                        detalle.getProducto().getId()
+                ).orElse(null);
+
+                if (producto != null) {
+                    producto.setStock(
+                            producto.getStock() + detalle.getCantidad()
+                    );
+                    productoRepository.save(producto);
+                }
+            }
+        }
+
+        orden.setEstado(estado);
+
+        return ordenRepository.save(orden);
+    }
+
     public List<Orden> findByUsuario(Long usuarioId) {
 
         if (!usuarioRepository.existsById(usuarioId)) {
@@ -151,11 +204,10 @@ public class OrdenService {
                 .orElseThrow(() ->
                         new IllegalArgumentException("La orden no existe."));
     }
-    
-    public List<Orden> findAll() {
-    return ordenRepository.findAllByOrderByFechaCompraDesc();
-  }
 
+    public List<Orden> findAll() {
+        return ordenRepository.findAllByOrderByFechaCompraDesc();
+    }
 
     public Orden findByCodigo(String codigo) {
         return ordenRepository.findByCodigoOrden(codigo)
