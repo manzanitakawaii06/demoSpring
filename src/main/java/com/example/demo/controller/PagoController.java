@@ -40,19 +40,45 @@ public class PagoController {
     private final String returnUrl;
     private final String frontendUrl;
 
+    // Credenciales públicas de pruebas de Transbank (Webpay Plus, integración).
+    private static final String CODIGO_COMERCIO_PRUEBAS = "597055555532";
+    private static final String LLAVE_PRUEBAS =
+            "579B532A7440BB0C9079DED94D31EA1615BACEB56610332264630D42D0A36B1C";
+
+    // Configuración por variables de entorno (o application.properties):
+    //   WEBPAY_LIVE=true            -> producción (por defecto: false = pruebas)
+    //   WEBPAY_COMMERCE_CODE=...    -> código de comercio del dueño del negocio
+    //   WEBPAY_API_KEY=...          -> llave secreta del dueño del negocio
+    //   WEBPAY_RETURN_URL=...       -> https://TU-DOMINIO/api/pagos/webpay/retorno
+    //   APP_FRONTEND_URL=...        -> https://TU-DOMINIO
     public PagoController(
             OrdenService ordenService,
-            // Credenciales públicas de pruebas de Transbank (Webpay Plus, integración).
-            @Value("${webpay.commerce-code:597055555532}") String commerceCode,
-            @Value("${webpay.api-key:579B532A7440BB0C9079DED94D31EA1615BACEB56610332264630D42D0A36B1C}") String apiKey,
+            @Value("${webpay.live:false}") boolean live,
+            @Value("${webpay.commerce-code:" + CODIGO_COMERCIO_PRUEBAS + "}") String commerceCode,
+            @Value("${webpay.api-key:" + LLAVE_PRUEBAS + "}") String apiKey,
             @Value("${webpay.return-url:http://localhost:8080/api/pagos/webpay/retorno}") String returnUrl,
             @Value("${app.frontend-url:http://localhost:5173}") String frontendUrl) {
+
+        // Seguridad: en producción no se aceptan credenciales de prueba ni URLs sin HTTPS.
+        if (live) {
+            if (CODIGO_COMERCIO_PRUEBAS.equals(commerceCode) || LLAVE_PRUEBAS.equals(apiKey)) {
+                throw new IllegalStateException(
+                        "WEBPAY_LIVE=true pero se están usando las credenciales de PRUEBA. "
+                        + "Configura WEBPAY_COMMERCE_CODE y WEBPAY_API_KEY con las del comercio.");
+            }
+            if (!returnUrl.startsWith("https://") || !frontendUrl.startsWith("https://")) {
+                throw new IllegalStateException(
+                        "En producción WEBPAY_RETURN_URL y APP_FRONTEND_URL deben usar https://");
+            }
+        }
 
         this.ordenService = ordenService;
         this.returnUrl = returnUrl;
         this.frontendUrl = frontendUrl;
-        this.tx = new WebpayPlus.Transaction(
-                new WebpayOptions(commerceCode, apiKey, IntegrationType.TEST));
+        this.tx = new WebpayPlus.Transaction(new WebpayOptions(
+                commerceCode,
+                apiKey,
+                live ? IntegrationType.LIVE : IntegrationType.TEST));
     }
 
     // 1) Crear la orden pendiente y la transacción en Webpay.
