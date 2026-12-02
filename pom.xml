@@ -61,10 +61,19 @@
             <artifactId>spring-boot-starter-webmvc-test</artifactId>
             <scope>test</scope>
         </dependency>
-		<dependency>
-    <groupId>org.springframework.security</groupId>
-    <artifactId>spring-security-crypto</artifactId>
-       </dependency>
+
+        <!-- Cifrado de contrasenas (BCrypt) -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-crypto</artifactId>
+        </dependency>
+
+        <!-- Pasarela de pago: SDK oficial de Transbank (Webpay Plus) -->
+        <dependency>
+            <groupId>com.github.transbankdevelopers</groupId>
+            <artifactId>transbank-sdk-java</artifactId>
+            <version>6.0.0</version>
+        </dependency>
 
     </dependencies>
 

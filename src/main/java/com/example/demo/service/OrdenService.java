@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.UUID;
 
@@ -39,8 +40,73 @@ public class OrdenService {
         this.productoRepository = productoRepository;
     }
 
+    // ------------------------------------------------------------------
+    // Pago con Webpay: la orden se crea "pendiente" y se confirma después.
+    // ------------------------------------------------------------------
+
+    // Crea la orden a partir del carrito SIN descontar stock ni vaciar el carrito.
+    // Eso ocurre recién cuando Webpay aprueba el pago (confirmarPago).
+    @Transactional
+    public Orden crearOrdenPendiente(Long usuarioId, DatosEntrega datos) {
+
+        Orden orden = prepararOrden(usuarioId, datos);
+
+        orden.setEstado("pendiente");
+        orden.setEstadoPago("pendiente");
+
+        return ordenRepository.save(orden);
+    }
+
+    // Aplica el resultado del pago. Si la orden ya fue resuelta, no hace nada.
+    @Transactional
+    public Orden confirmarPago(String codigoOrden, boolean aprobado) {
+
+        Orden orden = findByCodigo(codigoOrden);
+
+        if (!"pendiente".equals(orden.getEstadoPago())) {
+            return orden;
+        }
+
+        if (aprobado) {
+            orden.setEstadoPago("aprobado");
+            orden.setEstado("procesando");
+
+            descontarStock(orden);
+
+            if (orden.getUsuario() != null) {
+                vaciarCarrito(orden.getUsuario().getId());
+            }
+
+        } else {
+            orden.setEstadoPago("rechazado");
+            orden.setEstado("cancelado");
+        }
+
+        return ordenRepository.save(orden);
+    }
+
+    // ------------------------------------------------------------------
+    // Checkout anterior (sin pasarela). Se mantiene por compatibilidad.
+    // ------------------------------------------------------------------
+
     @Transactional
     public Orden checkout(Long usuarioId, DatosEntrega datos) {
+
+        Orden orden = prepararOrden(usuarioId, datos);
+
+        orden.setEstado("procesando");
+        orden.setEstadoPago("aprobado");
+
+        Orden ordenGuardada = ordenRepository.save(orden);
+
+        descontarStock(ordenGuardada);
+        vaciarCarrito(usuarioId);
+
+        return ordenGuardada;
+    }
+
+    // Valida datos y stock, y arma la orden con sus detalles y su total.
+    private Orden prepararOrden(Long usuarioId, DatosEntrega datos) {
 
         Usuario usuario = usuarioRepository.findById(usuarioId)
                 .orElseThrow(() ->
@@ -59,22 +125,6 @@ public class OrdenService {
             throw new IllegalArgumentException("El carrito está vacío.");
         }
 
-        // Comprobar el stock antes de registrar la compra.
-        for (DetalleCarrito detalle : productosCarrito) {
-
-            Producto producto = productoRepository.findById(
-                    detalle.getProducto().getId()
-            ).orElseThrow(() ->
-                    new IllegalArgumentException("Uno de los productos ya no existe."));
-
-            if (detalle.getCantidad() > producto.getStock()) {
-                throw new IllegalArgumentException(
-                        "Stock insuficiente para " + producto.getNombre()
-                        + ". Stock disponible: " + producto.getStock()
-                );
-            }
-        }
-
         Orden orden = new Orden();
 
         orden.setCodigoOrden("AW-" +
@@ -90,12 +140,8 @@ public class OrdenService {
         orden.setComuna(datos.getComuna().trim());
         orden.setIndicaciones(datos.getIndicaciones());
 
-        orden.setEstado("procesando");
-        orden.setEstadoPago("aprobado");
-
         BigDecimal total = BigDecimal.ZERO;
 
-        // Crear los detalles y calcular el total desde la base de datos.
         for (DetalleCarrito detalle : productosCarrito) {
 
             Producto producto = productoRepository.findById(
@@ -103,7 +149,15 @@ public class OrdenService {
             ).orElseThrow(() ->
                     new IllegalArgumentException("Uno de los productos ya no existe."));
 
-            BigDecimal precio = producto.getPrecio();
+            if (detalle.getCantidad() > producto.getStock()) {
+                throw new IllegalArgumentException(
+                        "Stock insuficiente para " + producto.getNombre()
+                        + ". Stock disponible: " + producto.getStock()
+                );
+            }
+
+            // El precio y el total se calculan siempre desde la base de datos.
+            BigDecimal precio = precioFinal(producto);
 
             BigDecimal subtotal = precio.multiply(
                     BigDecimal.valueOf(detalle.getCantidad())
@@ -120,25 +174,55 @@ public class OrdenService {
             orden.agregarDetalle(detalleOrden);
 
             total = total.add(subtotal);
-
-            // Descontar las unidades compradas del inventario.
-            producto.setStock(
-                    producto.getStock() - detalle.getCantidad()
-            );
-
-            productoRepository.save(producto);
         }
 
         orden.setTotal(total);
 
-        // Guardar la orden y sus detalles.
-        Orden ordenGuardada = ordenRepository.save(orden);
-
-        // Vaciar los productos del carrito.
-        detalleCarritoRepository.deleteByCarritoId(carrito.getId());
-
-        return ordenGuardada;
+        return orden;
     }
+
+    // Precio que paga el cliente. Regla de la tienda: los productos con más de
+    // 10 unidades en stock llevan 10% de descuento automático (igual que en el
+    // catálogo). Webpay cobra pesos enteros, por eso se redondea.
+    // Si cambias la regla en el frontend, cámbiala también aquí.
+    private BigDecimal precioFinal(Producto producto) {
+
+        BigDecimal precio = producto.getPrecio();
+
+        if (producto.getStock() > 10) {
+            precio = precio.multiply(new BigDecimal("0.90"));
+        }
+
+        return precio.setScale(0, RoundingMode.HALF_UP);
+    }
+
+    // Descuenta del inventario las unidades de una orden.
+    private void descontarStock(Orden orden) {
+
+        for (DetalleOrden detalle : orden.getDetalles()) {
+
+            Producto producto = productoRepository.findById(
+                    detalle.getProducto().getId()
+            ).orElse(null);
+
+            if (producto != null) {
+                producto.setStock(
+                        Math.max(0, producto.getStock() - detalle.getCantidad())
+                );
+                productoRepository.save(producto);
+            }
+        }
+    }
+
+    // Vacía los productos del carrito de un usuario.
+    private void vaciarCarrito(Long usuarioId) {
+
+        carritoRepository.findByUsuarioId(usuarioId).ifPresent(carrito ->
+                detalleCarritoRepository.deleteByCarritoId(carrito.getId())
+        );
+    }
+
+    // ------------------------------------------------------------------
 
     // Cambiar el estado de una orden (uso de administración).
     @Transactional
@@ -168,8 +252,9 @@ public class OrdenService {
             return orden;
         }
 
-        // Si se cancela, devolver las unidades al inventario.
-        if ("cancelado".equals(estado)) {
+        // Si se cancela una orden pagada, devolver las unidades al inventario.
+        // (Una orden pendiente o rechazada nunca descontó stock.)
+        if ("cancelado".equals(estado) && "aprobado".equals(orden.getEstadoPago())) {
             for (DetalleOrden detalle : orden.getDetalles()) {
 
                 Producto producto = productoRepository.findById(
